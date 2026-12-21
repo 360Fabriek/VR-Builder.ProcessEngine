@@ -1,7 +1,11 @@
 // Copyright (c) 2026 MindPort GmbH
 
 using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using VRBuilder.Core.Configuration.Modes;
 using VRBuilder.Core.EntityOwners;
 
 namespace VRBuilder.Core
@@ -35,12 +39,66 @@ namespace VRBuilder.Core
     /// </summary>
     internal static class RuntimeEntityGraph
     {
-        /// <summary>
-        /// Recursively snapshots the complete, unfiltered entity topology. Repeated calls are idempotent.
-        /// </summary>
-        public static void Prepare(IEntity root)
+        // Finish the entire snapshot before configuring anything. Keep Unity callbacks on the main thread.
+        internal static IEnumerable PrepareForStart(IProcess process, IMode mode)
         {
-            (root as IRuntimeEntity)?.PrepareRuntimeGraph();
+            var slice = Stopwatch.StartNew();
+            // Snapshot nodes are cheap; don't spend a frame on every 128 references.
+            foreach (var _ in SnapshotGraph(process))
+            {
+                if (slice.ElapsedMilliseconds < 2) continue;
+                yield return null;
+                slice.Restart();
+            }
+
+            // Start the heavier Unity configuration callbacks with a fresh frame.
+            yield return null;
+            slice.Restart();
+            int count = 0;
+            foreach (var _ in ConfigureGraph(process, mode))
+            {
+                if (++count < 128 && slice.ElapsedMilliseconds < 2) continue;
+                yield return null;
+                count = 0;
+                slice.Restart();
+            }
+        }
+
+        private static IEnumerable<IEntity> SnapshotGraph(IEntity root)
+        {
+            var pending = new Stack<IEntity>();
+            pending.Push(root);
+            while (pending.Count != 0)
+            {
+                var entity = pending.Pop();
+                if (entity is not IRuntimeEntity node || node.IsRuntimeGraphPrepared) continue;
+                node.PrepareRuntimeGraph();
+                var children = node.RuntimeChildren;
+                for (int i = children.Length - 1; i >= 0; i--) pending.Push(children[i]);
+                yield return entity;
+            }
+        }
+
+        private static IEnumerable<IEntity> ConfigureGraph(IEntity entity, IMode mode)
+        {
+            // Split only the built-in containers. Steps, deferred conditions and custom overrides
+            // must still receive their normal virtual Configure call.
+            if (entity.GetType() != typeof(Process) && entity.GetType() != typeof(Chapter))
+            {
+                entity.Configure(mode);
+                yield return entity;
+                yield break;
+            }
+
+            foreach (var child in ((IRuntimeEntity)entity).RuntimeChildren)
+            {
+                child.Parent = entity;
+                foreach (var configured in ConfigureGraph(child, mode)) yield return configured;
+            }
+
+            if (entity is Process process) process.ConfigureSelf(mode);
+            else ((Chapter)entity).ConfigureSelf(mode);
+            yield return entity;
         }
 
         /// <summary>
@@ -54,14 +112,6 @@ namespace VRBuilder.Core
                 return runtimeData.RuntimeChildren;
             }
 
-            return data.GetChildren().ToArray();
-        }
-
-        /// <summary>
-        /// Materializes every collection entry in order, including repeated entities used by sequences.
-        /// </summary>
-        public static IEntity[] Snapshot(IEntityCollectionData data)
-        {
             return data.GetChildren().ToArray();
         }
     }

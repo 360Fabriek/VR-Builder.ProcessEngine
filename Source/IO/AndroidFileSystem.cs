@@ -85,20 +85,12 @@ namespace VRBuilder.Core.IO
             using (ZipArchive archive = ZipFile.OpenRead(rootFolder))
             {
                 string relativePath = filePath.StartsWith(StreamingAssetsArchivePath) ? filePath : Path.Combine("assets", filePath);
-                ZipArchiveEntry file = archive.Entries.First(entry => entry.FullName == relativePath);
-
-                if (file == null)
+                ZipArchiveEntry file = archive.GetEntry(relativePath) ?? throw new FileNotFoundException(relativePath);
+                using (var reader = new BinaryReader(file.Open()))
                 {
-                    throw new FileNotFoundException(relativePath);
-                }
-
-                using (Stream fileStream = file.Open())
-                {
-                    using (MemoryStream memoryStream = new MemoryStream())
-                    {
-                        fileStream.CopyTo(memoryStream);
-                        return memoryStream.ToArray();
-                    }
+                    byte[] data = reader.ReadBytes(checked((int)file.Length));
+                    if (data.Length != file.Length) throw new EndOfStreamException(relativePath);
+                    return data;
                 }
             }
         }

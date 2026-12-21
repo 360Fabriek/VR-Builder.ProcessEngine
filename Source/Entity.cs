@@ -120,6 +120,11 @@ namespace VRBuilder.Core
                 }
             }
 
+            ConfigureSelf(mode);
+        }
+
+        internal void ConfigureSelf(IMode mode)
+        {
             GetConfigurator().Configure(mode, LifeCycle.Stage);
 
             if (Data is IModeData modeData)
@@ -172,26 +177,14 @@ namespace VRBuilder.Core
             if (Data is IEntityCollectionData collectionData)
             {
                 IRuntimeEntityCollectionData runtimeData = Data as IRuntimeEntityCollectionData;
-                if (runtimeData != null && runtimeData.IsRuntimeGraphPrepared)
-                {
-                    runtimeChildren = runtimeData.RuntimeChildren.Distinct().ToArray();
-                }
-                else
-                {
-                    IEntity[] orderedChildren = RuntimeEntityGraph.Snapshot(collectionData);
-                    runtimeData?.SetRuntimeChildren(orderedChildren);
-                    // Execution preserves repeated entries; configuration and updates visit each entity once.
-                    runtimeChildren = orderedChildren.Distinct().ToArray();
-                }
+                IEntity[] orderedChildren = RuntimeEntityGraph.GetChildren(collectionData);
+                runtimeData?.SetRuntimeChildren(orderedChildren);
+                // Execution preserves repeated entries; configuration and updates visit each entity once.
+                runtimeChildren = orderedChildren.Length < 2 ? orderedChildren : orderedChildren.Distinct().ToArray();
             }
             else
             {
                 runtimeChildren = System.Array.Empty<IEntity>();
-            }
-
-            for (int i = 0; i < runtimeChildren.Length; i++)
-            {
-                RuntimeEntityGraph.Prepare(runtimeChildren[i]);
             }
         }
 

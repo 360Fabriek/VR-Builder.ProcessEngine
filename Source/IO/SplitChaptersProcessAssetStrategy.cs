@@ -60,13 +60,16 @@ namespace VRBuilder.Core.IO
             Dictionary<Guid, IChapter> chaptersById = new Dictionary<Guid, IChapter>();
             foreach(byte[] data in additionalData)
             {
-                // Unity-backed converters must stay on the main thread.
-                if (yieldBetweenChapters)
+                IChapter chapter;
+                if (yieldBetweenChapters && serializer.GetType() == typeof(NewtonsoftJsonProcessSerializerV4))
                 {
-                    await Task.Yield();
+                    chapter = await ((NewtonsoftJsonProcessSerializerV4)serializer).ChapterFromByteArrayAsync(data);
                 }
-
-                IChapter chapter = serializer.ChapterFromByteArray(data);
+                else
+                {
+                    if (yieldBetweenChapters) await Task.Yield();
+                    chapter = serializer.ChapterFromByteArray(data);
+                }
                 Guid chapterId = chapter.ChapterMetadata.Guid;
                 // Preserve the previous first-match behavior when chapter files contain duplicate IDs.
                 if(chaptersById.ContainsKey(chapterId) == false)

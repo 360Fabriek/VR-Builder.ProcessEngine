@@ -3,6 +3,7 @@
 // Modifications copyright (c) 2021-2026 MindPort GmbH
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using VRBuilder.Core.Configuration;
@@ -121,20 +122,42 @@ namespace VRBuilder.Core
             /// </summary>
             public void Execute()
             {
-                Events.ProcessSetup?.Invoke(this, new ProcessEventArgs(process));
+                if (starting != process) StartCoroutine(StartProcess(process));
+            }
 
-                RuntimeEntityGraph.Prepare(process);
+            private IProcess starting;
 
-                RuntimeConfigurator.ModeChanged += HandleModeChanged;
+            private IEnumerator StartProcess(IProcess target)
+            {
+                starting = target;
+                try
+                {
+                    Events.ProcessSetup?.Invoke(this, new ProcessEventArgs(target));
+                    if (target != process) yield break;
+                    var configuration = RuntimeConfigurator.Configuration;
+                    IMode mode;
+                    do
+                    {
+                        mode = configuration.Modes.CurrentMode;
+                        foreach (var pause in RuntimeEntityGraph.PrepareForStart(target, mode))
+                        {
+                            yield return pause;
+                            if (target != process) yield break;
+                        }
+                    }
+                    while (mode != configuration.Modes.CurrentMode);
 
-                process.LifeCycle.StageChanged += HandleProcessStageChanged;
-                process.Configure(RuntimeConfigurator.Configuration.Modes.CurrentMode);
-
-                RuntimeConfigurator.Configuration.StepLockHandling.Configure(RuntimeConfigurator.Configuration.Modes.CurrentMode);
-                RuntimeConfigurator.Configuration.StepLockHandling.OnProcessStarted(process);
-                process.LifeCycle.Activate();
-
-                Events.ProcessStarted?.Invoke(this, new ProcessEventArgs(process));
+                    RuntimeConfigurator.ModeChanged += HandleModeChanged;
+                    process.LifeCycle.StageChanged += HandleProcessStageChanged;
+                    configuration.StepLockHandling.Configure(mode);
+                    configuration.StepLockHandling.OnProcessStarted(process);
+                    process.LifeCycle.Activate();
+                    Events.ProcessStarted?.Invoke(this, new ProcessEventArgs(process));
+                }
+                finally
+                {
+                    if (starting == target) starting = null;
+                }
             }
         }
 

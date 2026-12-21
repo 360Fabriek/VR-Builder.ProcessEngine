@@ -4,11 +4,13 @@
 
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using Newtonsoft.Json.Serialization;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Text;
+using System.Threading.Tasks;
 using UnityEngine;
 using VRBuilder.Core.Behaviors;
 using VRBuilder.Core.Configuration.Modes;
@@ -107,6 +109,56 @@ namespace VRBuilder.Core.Serialization
             return wrapper.GetChapter();
         }
 
+        internal async Task<IChapter> ChapterFromByteArrayAsync(byte[] data)
+        {
+            // Only tokenize on the worker. Constructors and converters can access Unity.
+            JObject root = await Task.Run(() => JObject.Parse(Encoding.UTF8.GetString(data)));
+            if ((int?)root["$serializerVersion"] != Version ||
+                root["SubChapters"]?["$values"] is not JArray subChapters ||
+                root["Steps"]?["$values"] is not JArray steps)
+            {
+                return ChapterFromByteArray(data);
+            }
+
+            // Keep the wrapper and list IDs registered before resolving individual items.
+            subChapters.Replace(new JArray());
+            steps.Replace(new JArray());
+            JToken chapter = root["Chapter"];
+            root.Remove("Chapter");
+            var serializer = JsonSerializer.CreateDefault(ProcessSerializerSettings);
+            serializer.ReferenceResolver = new ChapterReferences();
+            var wrapper = root.ToObject<ChapterWrapper>(serializer);
+            await ReadItemsAsync(subChapters, wrapper.SubChapters, serializer);
+            await ReadItemsAsync(steps, wrapper.Steps, serializer);
+            wrapper.Chapter = chapter.ToObject<IChapter>(serializer);
+            return wrapper.GetChapter();
+        }
+
+        private static async Task ReadItemsAsync<T>(JArray items, List<T> destination, JsonSerializer serializer)
+        {
+            var slice = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < items.Count; i++)
+            {
+                destination.Add(items[i].ToObject<T>(serializer));
+                if (slice.ElapsedMilliseconds >= 2)
+                {
+                    await Task.Yield();
+                    slice.Restart();
+                }
+            }
+        }
+
+        // Newtonsoft's default resolver forgets $id entries between ToObject calls.
+        private sealed class ChapterReferences : IReferenceResolver
+        {
+            private readonly Dictionary<string, object> objects = new Dictionary<string, object>();
+
+            public void AddReference(object context, string reference, object value) => objects.Add(reference, value);
+            public object ResolveReference(object context, string reference) => objects[reference];
+            public bool IsReferenced(object context, object value) => throw new NotSupportedException();
+            public string GetReference(object context, object value) => throw new NotSupportedException();
+        }
+
         /// <inheritdoc/>
         public override byte[] ChapterToByteArray(IChapter chapter)
         {
@@ -198,38 +250,7 @@ namespace VRBuilder.Core.Serialization
 
             public IChapter GetChapter()
             {
-                foreach (IStep step in Steps)
-                {
-                    foreach (ITransition transition in step.Data.Transitions.Data.Transitions)
-                    {
-                        if (transition.Data.TargetStepReference.Entity != null && transition.Data.TargetStepReference.Entity is not StepRef)
-                        {
-                            continue;
-                        }
-
-                        Guid targetId = transition.Data.TargetStepReference.Id;
-                        transition.Data.TargetStepReference.Set(Steps.FirstOrDefault(candidate => candidate.Id == targetId));
-                    }
-                }
-
-                foreach (IChapter subChapter in SubChapters)
-                {
-                    List<IStep> steps = new List<IStep>();
-
-                    foreach (IStep stepRef in subChapter.Data.Steps)
-                    {
-                        IStep step = Steps.FirstOrDefault(step => step.StepMetadata.Guid == stepRef.StepMetadata.Guid);
-                        steps.Add(step);
-
-                        if (subChapter.Data.FirstStep != null && subChapter.Data.FirstStep.StepMetadata.Guid == stepRef.StepMetadata.Guid)
-                        {
-                            subChapter.Data.FirstStep = step;
-                        }
-                    }
-
-                    subChapter.Data.Steps = steps;
-                }
-
+                RestoreSteps(Steps, SubChapters);
                 return Chapter;
             }
         }
@@ -298,38 +319,7 @@ namespace VRBuilder.Core.Serialization
 
             public IProcess GetProcess()
             {
-                foreach (IStep step in Steps)
-                {
-                    foreach (ITransition transition in step.Data.Transitions.Data.Transitions)
-                    {
-                        if (transition.Data.TargetStepReference.Entity != null && transition.Data.TargetStepReference.Entity is not StepRef)
-                        {
-                            continue;
-                        }
-
-                        Guid targetId = transition.Data.TargetStepReference.Id;
-                        transition.Data.TargetStepReference.Set(Steps.FirstOrDefault(candidate => candidate.Id == targetId));
-                    }
-                }
-
-                foreach (IChapter subChapter in SubChapters)
-                {
-                    List<IStep> steps = new List<IStep>();
-
-                    foreach (IStep stepRef in subChapter.Data.Steps)
-                    {
-                        IStep step = Steps.FirstOrDefault(step => step.StepMetadata.Guid == stepRef.StepMetadata.Guid);
-                        steps.Add(step);
-
-                        if (subChapter.Data.FirstStep != null && subChapter.Data.FirstStep.StepMetadata.Guid == stepRef.StepMetadata.Guid)
-                        {
-                            subChapter.Data.FirstStep = step;
-                        }
-                    }
-
-                    subChapter.Data.Steps = steps;
-                }
-
+                RestoreSteps(Steps, SubChapters);
                 return Process;
             }
         }
@@ -338,6 +328,48 @@ namespace VRBuilder.Core.Serialization
         {
             [JsonIgnore]
             private readonly Dictionary<IChapter, IStep> selectedSteps = new Dictionary<IChapter, IStep>();
+
+            protected static void RestoreSteps(List<IStep> steps, List<IChapter> subChapters)
+            {
+                if (steps.Count == 0 && subChapters.Count == 0) return;
+
+                // Transitions use entity IDs, but nested chapters use metadata GUIDs.
+                // Keep the first match for legacy graphs containing duplicate IDs.
+                var byId = new Dictionary<Guid, IStep>(steps.Count);
+                var byGuid = new Dictionary<Guid, IStep>(subChapters.Count == 0 ? 0 : steps.Count);
+                foreach (IStep step in steps)
+                {
+                    byId.TryAdd(step.Id, step);
+                    if (subChapters.Count != 0) byGuid.TryAdd(step.StepMetadata.Guid, step);
+                }
+
+                foreach (IStep step in steps)
+                {
+                    foreach (ITransition transition in step.Data.Transitions.Data.Transitions)
+                    {
+                        var reference = transition.Data.TargetStepReference;
+                        if (reference.Entity != null && reference.Entity is not StepRef) continue;
+                        byId.TryGetValue(reference.Id, out IStep target);
+                        reference.Set(target);
+                    }
+                }
+
+                foreach (IChapter chapter in subChapters)
+                {
+                    var restored = new List<IStep>(chapter.Data.Steps.Count);
+                    foreach (IStep stepRef in chapter.Data.Steps)
+                    {
+                        Guid guid = stepRef.StepMetadata.Guid;
+                        byGuid.TryGetValue(guid, out IStep step);
+                        restored.Add(step);
+                        if (chapter.Data.FirstStep?.StepMetadata.Guid == guid)
+                        {
+                            chapter.Data.FirstStep = step;
+                        }
+                    }
+                    chapter.Data.Steps = restored;
+                }
+            }
 
             protected void ClearLastSelectedStep(IChapter chapter)
             {

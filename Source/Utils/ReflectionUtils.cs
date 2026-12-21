@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -72,6 +73,7 @@ namespace VRBuilder.Core.Utils
         }
 
         private static Type[] cachedTypes;
+        private static readonly ConcurrentDictionary<string, Type> resolvedTypes = new ConcurrentDictionary<string, Type>();
 
         /// <summary>
         /// Returns all existing types of all assemblies.
@@ -433,6 +435,15 @@ namespace VRBuilder.Core.Utils
         public static Type GetTypeFromAssemblyQualifiedName(string assemblyQualifiedName)
         {
             if (string.IsNullOrEmpty(assemblyQualifiedName)) return null;
+            if (resolvedTypes.TryGetValue(assemblyQualifiedName, out Type cached)) return cached;
+
+            Type resolved = ResolveType(assemblyQualifiedName);
+            if (resolved != null) resolvedTypes.TryAdd(assemblyQualifiedName, resolved);
+            return resolved;
+        }
+
+        private static Type ResolveType(string assemblyQualifiedName)
+        {
             Type type = GetAllTypes().FirstOrDefault(candidate => candidate.AssemblyQualifiedName == assemblyQualifiedName);
             if (type != null) return type;
 
