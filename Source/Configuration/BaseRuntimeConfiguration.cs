@@ -206,6 +206,12 @@ namespace VRBuilder.Core.Configuration
                 byte[] processData = await FileManager.Read(processAssetPath);
                 List<byte[]> additionalData = await GetAdditionalProcessData(processFolder, manifest);
 
+#if UNITY_ANDROID && !UNITY_EDITOR
+                if (assetStrategy is SplitChaptersProcessAssetStrategy split)
+                {
+                    return await split.DeserializeAsync(processData, additionalData, Serializer, true);
+                }
+#endif
                 return assetStrategy.GetProcessFromSerializedData(processData, additionalData, Serializer);
             }
             catch (Exception exception)

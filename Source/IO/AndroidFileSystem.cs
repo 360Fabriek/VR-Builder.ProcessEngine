@@ -18,7 +18,7 @@ namespace VRBuilder.Core.IO
     public class AndroidFileSystem : DefaultFileSystem
     {
         private readonly string rootFolder;
-        private readonly IEnumerable<string> cachedStreamingAssetsFilesPath;
+        private readonly HashSet<string> cachedStreamingAssetsFilesPath;
 
         private const string StreamingAssetsArchivePath = "assets/";
         private const string ExcludedArchivePath = "assets/bin/";
@@ -31,7 +31,8 @@ namespace VRBuilder.Core.IO
             {
                 cachedStreamingAssetsFilesPath = archive.Entries.Select(entry => entry.FullName)
                     .Where(name => name.StartsWith(StreamingAssetsArchivePath))
-                    .Where(name => name.StartsWith(ExcludedArchivePath) == false);
+                    .Where(name => name.StartsWith(ExcludedArchivePath) == false)
+                    .ToHashSet();
             }
         }
 
@@ -73,7 +74,13 @@ namespace VRBuilder.Core.IO
         /// <remarks>This method uses additional functionality of 'System.IO.Compression' that are not bundled with Unity.
         /// The MSBuild response file 'Assets/csc.rsp' is required for this.
         /// See more: https://docs.unity3d.com/Manual/dotnetProfileAssemblies.html</remarks>
-        protected override async Task<byte[]> ReadFromStreamingAssets(string filePath)
+        protected override Task<byte[]> ReadFromStreamingAssets(string filePath)
+        {
+            // Opening the APK and inflating an entry are both synchronous.
+            return Task.Run(() => ReadArchiveEntry(filePath));
+        }
+
+        private byte[] ReadArchiveEntry(string filePath)
         {
             using (ZipArchive archive = ZipFile.OpenRead(rootFolder))
             {
@@ -97,9 +104,9 @@ namespace VRBuilder.Core.IO
         }
 
         /// <inheritdoc />
-        protected override async Task<bool> FileExistsInStreamingAssets(string filePath)
+        protected override Task<bool> FileExistsInStreamingAssets(string filePath)
         {
-            return cachedStreamingAssetsFilesPath.Any(path => path == filePath);
+            return Task.FromResult(cachedStreamingAssetsFilesPath.Contains(filePath));
         }
 
         /// <inheritdoc />

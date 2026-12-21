@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.Serialization;
+using System.Threading.Tasks;
 using UnityEngine;
 using VRBuilder.Core.Serialization;
 
@@ -49,10 +50,22 @@ namespace VRBuilder.Core.IO
         /// <inheritdoc/>
         public IProcess GetProcessFromSerializedData(byte[] processData, IEnumerable<byte[]> additionalData, IProcessSerializer serializer)
         {
+            return DeserializeAsync(processData, additionalData, serializer, false).GetAwaiter().GetResult();
+        }
+
+        internal async Task<IProcess> DeserializeAsync(byte[] processData, IEnumerable<byte[]> additionalData,
+            IProcessSerializer serializer, bool yieldBetweenChapters)
+        {
             IProcess process = serializer.ProcessFromByteArray(processData);
             Dictionary<Guid, IChapter> chaptersById = new Dictionary<Guid, IChapter>();
             foreach(byte[] data in additionalData)
             {
+                // Unity-backed converters must stay on the main thread.
+                if (yieldBetweenChapters)
+                {
+                    await Task.Yield();
+                }
+
                 IChapter chapter = serializer.ChapterFromByteArray(data);
                 Guid chapterId = chapter.ChapterMetadata.Guid;
                 // Preserve the previous first-match behavior when chapter files contain duplicate IDs.
